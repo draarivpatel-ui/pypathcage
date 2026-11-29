@@ -165,13 +165,14 @@ class SpoofedHeaderTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, ErrorCode.FILE_TOO_LARGE)
 
     def test_tar_header_size_lie_is_rejected_before_extract(self):
-        data = make_tar([("a.txt", b"x")])
-        buffer = io.BytesIO(data)
-        with tarfile.open(fileobj=buffer, mode="r:") as tf:
-            tf.getmembers()[0].size = 10_000_000
-            limits = ArchiveLimits(max_file_bytes=100)
-            with self.assertRaises(PathCageError) as ctx:
-                safe_extract_tar(tf, self.root, limits=limits)
+        data = bytearray(make_tar([("a.txt", b"x")]))
+        data[124:136] = ("%011o\0" % 10_000_000).encode("ascii")
+        data[148:156] = b"        "
+        checksum = sum(data[:512])
+        data[148:156] = ("%06o\0 " % checksum).encode("ascii")
+        limits = ArchiveLimits(max_file_bytes=100)
+        with self.assertRaises(PathCageError) as ctx:
+            safe_extract_tar(io.BytesIO(bytes(data)), self.root, limits=limits)
         self.assertEqual(ctx.exception.code, ErrorCode.FILE_TOO_LARGE)
 
     def test_compressed_bomb_rejected_by_stream_ratio(self):

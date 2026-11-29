@@ -10,7 +10,7 @@ import zipfile
 from typing import List, Optional
 
 from .archives import ArchiveLimits, inspect_tar, inspect_zip
-from .errors import ErrorCode, PathCageError
+from .errors import PathCageError
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -53,12 +53,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         if zipfile.is_zipfile(args.archive):
             report = inspect_zip(args.archive, limits=limits)
-        elif tarfile.is_tarfile(args.archive):
-            report = inspect_tar(args.archive, limits=limits)
         else:
-            raise PathCageError(
-                ErrorCode.INVALID_ARCHIVE, "unrecognized archive format", args.archive
-            )
+            report = inspect_tar(args.archive, limits=limits)
     except PathCageError as exc:
         print("error [{0}]: {1}".format(exc.code.value, exc), file=sys.stderr)
         return 1

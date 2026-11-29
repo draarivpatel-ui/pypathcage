@@ -231,11 +231,13 @@ class PartialWriteCleanupTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, ErrorCode.INVALID_ARCHIVE)
 
     def test_tar_declared_size_limit_leaves_no_file(self):
-        buffer = io.BytesIO(make_tar([("a.txt", b"x")]))
-        with tarfile.open(fileobj=buffer, mode="r:") as tf:
-            tf.getmembers()[0].size = 10_000_000
-            with self.assertRaises(PathCageError) as ctx:
-                safe_extract_tar(tf, self.root, limits=ArchiveLimits(max_file_bytes=100))
+        data = bytearray(make_tar([("a.txt", b"x")]))
+        data[124:136] = ("%011o\0" % 10_000_000).encode("ascii")
+        data[148:156] = b"        "
+        checksum = sum(data[:512])
+        data[148:156] = ("%06o\0 " % checksum).encode("ascii")
+        with self.assertRaises(PathCageError) as ctx:
+            safe_extract_tar(io.BytesIO(bytes(data)), self.root, limits=ArchiveLimits(max_file_bytes=100))
         self.assertEqual(ctx.exception.code, ErrorCode.FILE_TOO_LARGE)
         self.assertFalse(os.path.lexists(str(self.root / "a.txt")))
 

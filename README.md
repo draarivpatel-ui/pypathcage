@@ -89,9 +89,9 @@ from pypathcage import safe_extract_zip
 safe_extract_zip(upload, destination)
 ```
 
-Both extractors accept a path, a file object, or an already-open `ZipFile` / `TarFile`. They also accept an `ArchiveLimits` object:
+Both extractors accept a path or a file object, and the ZIP extractor also accepts an already-open `ZipFile`. TAR extraction and inspection intentionally reject already-open `TarFile` objects because their first metadata block was parsed before `pypathcage` could enforce its byte, ratio and metadata budgets. They also accept an `ArchiveLimits` object:
 
-ZIP symlink entries (Unix mode `0o120000` in the external attributes) and encrypted ZIP members are rejected instead of being silently turned into regular files, because the extractor never calls `ZipFile.extract`. TAR link members are rejected by default and can be enabled explicitly with `ArchiveLimits(no_symlinks=False, allow_links=True)`, which still checks every target for containment.
+ZIP symlink entries (Unix mode `0o120000` in the external attributes) and encrypted ZIP members are rejected instead of being silently turned into regular files, because the extractor never calls `ZipFile.extract`. TAR link members are rejected by default. Symlinks can be enabled explicitly with `ArchiveLimits(no_symlinks=False, allow_links=True)`, which still checks every target for containment; TAR hardlinks are always rejected because their archive-root-relative target semantics are not safe to treat as symlinks.
 
 ```python
 from pypathcage import ArchiveLimits, safe_extract_zip
@@ -105,6 +105,8 @@ limits = ArchiveLimits(
 report = safe_extract_zip(upload, destination, limits=limits)
 print(report.total_uncompressed)
 ```
+
+For compressed TAR input, the ratio is measured from the compressed input size and the decompressed TAR byte stream monitored while parsing, including headers, sparse metadata, padding, and skipped payloads. If that compressed size cannot be determined exactly, such as a non-seekable stream or an externally decompressed object, the archive is rejected rather than exempted from the limit.
 
 ### Inspect without extracting
 
@@ -146,7 +148,7 @@ It does not scan for malware, decrypt archives or provide an antivirus boundary.
 PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-The suite contains 246 deterministic tests that build real hostile ZIP and TAR archives in temporary directories and clean them up automatically.
+The suite contains 312 deterministic tests that build real hostile ZIP and TAR archives in temporary directories and clean them up automatically.
 
 ## License
 

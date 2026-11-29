@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -59,6 +60,17 @@ class CliTests(unittest.TestCase):
         path.write_bytes(make_tar([("a.txt", b"hello")], mode="w:gz"))
         code, out, _ = self._run("inspect", str(path))
         self.assertEqual(code, 0)
+
+    def test_inspect_hostile_compressed_tar_probe_uses_guard(self):
+        payload = b"0" * 200000
+        path = self.root / "bomb.tar.gz"
+        path.write_bytes(gzip.compress(make_tar([("zeros.txt", payload)])))
+        code, _, err = self._run(
+            "inspect", str(path), "--max-ratio", "2",
+            "--max-file-bytes", "300000", "--max-total-bytes", "300000",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("compression_ratio", err)
 
     def test_inspect_json_output(self):
         path = self.root / "a.zip"
