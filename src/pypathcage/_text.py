@@ -25,7 +25,6 @@ _CONFUSABLES = {
     "\u2215": "/",   # DIVISION SLASH
     "\u2216": "\\",  # SET MINUS
     "\u2044": "/",   # FRACTION SLASH
-    "\u30fb": ".",   # KATAKANA MIDDLE DOT (often used as a dot look alike)
     "\u2024": ".",   # ONE DOT LEADER
     "\uff1a": ":",   # FULLWIDTH COLON (ADS look alike)
     "\uff04": "$",
@@ -40,7 +39,7 @@ _BIDI_OVERRIDES = frozenset(
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 _WINDOWS_RESERVED_BASE = frozenset(
-    ["con", "prn", "aux", "nul"]
+    ["con", "prn", "aux", "nul", "conin$", "conout$"]
     + ["com{0}".format(i) for i in range(1, 10)]
     + ["lpt{0}".format(i) for i in range(1, 10)]
 )
@@ -108,6 +107,13 @@ def check_lexical(value: str, *, allow_nul: bool = False) -> str:
             raise PathCageError(ErrorCode.UNICODE_CONFUSABLE, "path contains a Unicode look alike", hex(ord(ch)))
         elif folds_to_path_syntax(ch):
             raise PathCageError(ErrorCode.UNICODE_CONFUSABLE, "path contains a Unicode look alike", hex(ord(ch)))
+    if not value.isascii():
+        # TWO DOT LEADER and friends become a navigation component as soon as
+        # anything normalizes the name.
+        for part in split_components(value):
+            folded = unicodedata.normalize("NFKC", part)
+            if folded != part and folded in (".", ".."):
+                raise PathCageError(ErrorCode.UNICODE_CONFUSABLE, "path contains a dot segment look alike", part)
     return value
 
 
@@ -122,7 +128,7 @@ def split_components(value: str) -> Iterable[str]:
 
 
 def is_windows_reserved(component: str) -> bool:
-    """True for CON, PRN, AUX, NUL, COM1..9, LPT1..9 with any extension."""
+    """True for CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM1..9, LPT1..9 with any extension."""
     base = component.split(".", 1)[0].rstrip(" ")
     return base.lower() in _WINDOWS_RESERVED_BASE
 
