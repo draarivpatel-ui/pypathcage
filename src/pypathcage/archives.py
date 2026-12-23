@@ -16,7 +16,6 @@ import math
 import os
 import stat
 import tarfile
-import tempfile
 import unicodedata
 import uuid
 import zipfile
@@ -115,8 +114,10 @@ def _check_name(name: str, cage: PathCage) -> List[str]:
     return stack
 
 
-def _target_for(cage: PathCage, parts: List[str]) -> Path:
+def _target_for(cage: Optional[PathCage], parts: List[str]) -> Optional[Path]:
     """Resolve the destination for ``parts`` inside ``cage``.
+
+    Without a cage only the text is checked and ``None`` is returned.
 
     ``..`` components are applied with a stack rather than dropped, so a
     relative link target such as ``../target.txt`` resolves to its real
@@ -132,6 +133,8 @@ def _target_for(cage: PathCage, parts: List[str]) -> Path:
             stack.pop()
         else:
             stack.append(part)
+    if cage is None:
+        return None
     if not stack:
         return Path(cage.root_real)
     return cage.resolve(os.path.join(*stack))
@@ -146,7 +149,8 @@ def _register_name(key: str, seen: Set[str], name: str) -> None:
     that normalize (macOS HFS+/APFS), where the later member would overwrite
     the earlier one.
     """
-    folded = unicodedata.normalize("NFC", key).casefold()
+    decomposed = unicodedata.normalize("NFD", key)
+    folded = unicodedata.normalize("NFC", decomposed.casefold())
     if folded in seen:
         raise PathCageError(ErrorCode.DUPLICATE_NAME, "filename collision after normalization", name)
     seen.add(folded)
@@ -166,6 +170,39 @@ def _check_zip_member(info: zipfile.ZipInfo) -> None:
         raise PathCageError(ErrorCode.SYMLINK, "ZIP symlink members are not supported", info.filename)
     if info.flag_bits & 0x1:
         raise PathCageError(ErrorCode.UNSUPPORTED_MEMBER, "encrypted ZIP members are not supported", info.filename)
+
+
+def _check_zip_ratio(info: zipfile.ZipInfo, size: int, limits: ArchiveLimits) -> None:
+    """Reject a member that holds far more bytes than its compressed size allows."""
+    if size <= 0:
+        return
+    if info.compress_size <= 0:
+        raise PathCageError(ErrorCode.INVALID_ARCHIVE, "member has data but no compressed bytes", info.filename)
+    ratio = size / info.compress_size
+    if ratio > limits.max_compression_ratio:
+        raise PathCageError(ErrorCode.COMPRESSION_RATIO, "member compression ratio is too high", round(ratio, 2))
+
+
+def _open_staged(parent: Path) -> Tuple[IO[bytes], str]:
+    """Create a new sibling file for one atomic rename.
+
+    Unlike :mod:`tempfile`, this follows the umask, so extracted files get the
+    same permissions as any other new file.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(100):
+        staged = os.fspath(parent / ".pypathcage-tmp-{0}".format(uuid.uuid4().hex))
+        try:
+            return os.fdopen(os.open(staged, flags, 0o666), "wb"), staged
+        except FileExistsError:
+            continue
+    raise FileExistsError("could not allocate a staging path")
+
+
+def _keep_mode(staged: str, existing: Optional[os.stat_result]) -> None:
+    """Give a replacement file the permissions of the regular file it replaces."""
+    if existing is not None and stat.S_ISREG(existing.st_mode):
+        os.chmod(staged, stat.S_IMODE(existing.st_mode) & 0o777)
 
 
 def _write_stream(
@@ -1155,7 +1192,7 @@ def _check_tar_member(member: tarfile.TarInfo, limits: ArchiveLimits) -> None:
         raise PathCageError(ErrorCode.SYMLINK, "link members are not allowed", member.name)
 
 
-def _check_link_target(link_name: str, cage: PathCage, parts: List[str], member_name: str) -> None:
+def _check_link_target(link_name: str, cage: Optional[PathCage], parts: List[str], member_name: str) -> None:
     """Ensure a permitted link target cannot point outside the cage."""
     check_lexical(link_name)
     check_windows_lexical(link_name)
@@ -1519,7 +1556,7 @@ def _drain_guarded_tar_stream(tf: tarfile.TarFile, monitor: _TarBudgetMonitor) -
 def _scan_tar_members(
     tf: tarfile.TarFile,
     limits: ArchiveLimits,
-    cage: PathCage,
+    cage: Optional[PathCage],
     compressed: bool,
     compressed_size: Optional[int],
     handler=None,
@@ -1586,15 +1623,6 @@ def _fs_error(exc: OSError, label: str) -> PathCageError:
     if isinstance(exc, PermissionError):
         return PathCageError(ErrorCode.PERMISSION_DENIED, "permission denied while extracting member", label)
     return PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot write archive member", label)
-
-
-def _discard_partial(target: Path) -> None:
-    """Remove a partially written regular file after a failed extraction."""
-    try:
-        if os.path.isfile(target) and not os.path.islink(target):
-            os.unlink(target)
-    except OSError:
-        pass
 
 
 def _stage_symlink(parent: Path, target: str) -> Path:
@@ -1675,6 +1703,7 @@ def _extract_tar_member(
         source = tf.extractfile(member)
         if source is None:
             raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read tar member", member.name)
+        destination_stat = None
         destination_lstat = _lstat_or_absent(real_target)
         if destination_lstat is not None:
             destination_stat = _stat_or_absent(real_target)
@@ -1683,16 +1712,12 @@ def _extract_tar_member(
         temp_name = None
         try:
             with source:
-                with tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    prefix=".pypathcage-tmp-",
-                    dir=os.fspath(real_target.parent),
-                    delete=False,
-                ) as sink:
-                    temp_name = sink.name
+                sink, temp_name = _open_staged(real_target.parent)
+                with sink:
                     written = _write_stream(
                         source, sink, limit=limits.max_file_bytes, label=member.name, declared=member.size
                     )
+            _keep_mode(temp_name, destination_stat)
             prepared_backup = created.prepare_path_replacement(real_target)
             target_preexisting = prepared_backup is not None
             try:
@@ -1751,32 +1776,44 @@ def _extract_zip_member(
     target: Path,
     limits: ArchiveLimits,
 ) -> int:
-    """Write one validated ZIP member, cleaning up on any failure."""
+    """Write one validated ZIP member, leaving nothing behind on failure."""
     if info.is_dir():
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise _fs_error(exc, info.filename) from exc
         return 0
+    # Write next to the target and rename at the end, so a damaged member can
+    # never truncate or delete a file that was already there.
+    staged = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with zf.open(info, "r") as source:
-            with open(target, "wb") as sink:
-                return _write_stream(
+            sink, staged = _open_staged(target.parent)
+            with sink:
+                written = _write_stream(
                     source, sink, limit=limits.max_file_bytes, label=info.filename, declared=info.file_size
                 )
+        _check_zip_ratio(info, written, limits)
+        _keep_mode(staged, _stat_or_absent(target))
+        os.replace(staged, os.fspath(target))
+        staged = None
+        return written
     except PathCageError:
-        _discard_partial(target)
         raise
     except OSError as exc:
-        _discard_partial(target)
         raise _fs_error(exc, info.filename) from exc
     except Exception as exc:
         # Encrypted members, unsupported compression methods, CRC failures
         # and truncated streams must never escape as raw implementation
         # exceptions from a hostile archive.
-        _discard_partial(target)
         raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot extract archive member", info.filename) from exc
+    finally:
+        if staged is not None:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -1802,7 +1839,8 @@ def inspect_zip(
             raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read zip archive", str(exc)) from exc
         owns = True
     try:
-        cage = PathCage(root or Path.cwd())
+        # Without a root there is no destination, so nothing on disk is consulted.
+        cage = None if root is None else PathCage(root)
         infos = zf.infolist()
         if len(infos) > limits.max_files:
             raise PathCageError(ErrorCode.FILE_COUNT, "archive has too many members", len(infos))
@@ -1826,14 +1864,7 @@ def inspect_zip(
             total += info.file_size
             if total > limits.max_total_bytes:
                 raise PathCageError(ErrorCode.TOTAL_TOO_LARGE, "archive exceeds the total uncompressed limit", total)
-            if info.compress_size > 0:
-                ratio = info.file_size / info.compress_size
-                if ratio > limits.max_compression_ratio:
-                    raise PathCageError(
-                        ErrorCode.COMPRESSION_RATIO,
-                        "member compression ratio is too high",
-                        round(ratio, 2),
-                    )
+            _check_zip_ratio(info, info.file_size, limits)
             if info.is_dir():
                 dirs += 1
             else:
@@ -1887,6 +1918,7 @@ def safe_extract_zip(
             total += info.file_size
             if total > limits.max_total_bytes:
                 raise PathCageError(ErrorCode.TOTAL_TOO_LARGE, "archive exceeds the total uncompressed limit", total)
+            _check_zip_ratio(info, info.file_size, limits)
             planned.append((info, target))
             if info.is_dir():
                 dirs += 1
@@ -1900,12 +1932,6 @@ def safe_extract_zip(
             total = total - info.file_size + written
             if total > limits.max_total_bytes:
                 raise PathCageError(ErrorCode.TOTAL_TOO_LARGE, "archive exceeds the total uncompressed limit", total)
-            if info.compress_size > 0 and written / info.compress_size > limits.max_compression_ratio:
-                raise PathCageError(
-                    ErrorCode.COMPRESSION_RATIO,
-                    "member compression ratio is too high",
-                    round(written / info.compress_size, 2),
-                )
         return ArchiveReport("zip", len(infos), regular, dirs, links, total, names)
     finally:
         if owns:
@@ -1964,7 +1990,7 @@ def inspect_tar(
             raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read tar archive", str(exc)) from exc
         owns = True
     try:
-        cage = PathCage(root or Path.cwd(), no_symlinks=limits.no_symlinks)
+        cage = None if root is None else PathCage(root, no_symlinks=limits.no_symlinks)
         compressed, compressed_size = prepared.compressed, prepared.compressed_size
         _require_compressed_size(compressed, compressed_size)
         monitor = _TarBudgetMonitor(

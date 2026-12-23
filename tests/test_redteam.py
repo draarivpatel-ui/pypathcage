@@ -176,7 +176,7 @@ class PartialWriteCleanupTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_zip_bad_crc_leaves_no_partial_file(self):
-        data = bytearray(make_zip([("a.txt", b"hello world" * 1000)]))
+        data = bytearray(make_zip([("a.txt", b"hello world" * 100)]))
         local = data.find(b"PK\x03\x04")
         central = data.find(b"PK\x01\x02")
         data[local + 14:local + 18] = b"\x00\x00\x00\x00"
