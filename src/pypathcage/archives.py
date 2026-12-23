@@ -9,12 +9,14 @@ the bomb limits.
 from __future__ import annotations
 
 import bz2
+import errno
 import gzip
 import io
 import lzma
 import math
 import os
 import stat
+import struct
 import tarfile
 import unicodedata
 import uuid
@@ -154,6 +156,59 @@ def _register_name(key: str, seen: Set[str], name: str) -> None:
     if folded in seen:
         raise PathCageError(ErrorCode.DUPLICATE_NAME, "filename collision after normalization", name)
     seen.add(folded)
+
+
+def _open_zip(archive: Union[PathLike, IO[bytes]]) -> zipfile.ZipFile:
+    """Open a ZIP; zipfile raises more than BadZipFile for a damaged directory."""
+    try:
+        return zipfile.ZipFile(archive, "r")
+    except (zipfile.BadZipFile, ValueError, NotImplementedError, OverflowError, EOFError, struct.error) as exc:
+        raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read zip archive", str(exc)) from exc
+    except OSError as exc:
+        # Older Python versions seek before the start of the file here. Other
+        # failures, such as a missing file, are not about the archive.
+        if exc.errno != errno.EINVAL:
+            raise
+        raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read zip archive", str(exc)) from exc
+
+
+def _zip_is_dir(info: zipfile.ZipInfo) -> bool:
+    """True for a folder entry, also when a Windows tool ended it with a backslash."""
+    return info.is_dir() or (info.filename.endswith("\\") and info.file_size == 0)
+
+
+def _check_zip_nul(info: zipfile.ZipInfo) -> None:
+    """Reject a NUL byte, which zipfile hides by cutting the name there."""
+    found = "\x00" in info.orig_filename
+    # Python 3.12+ also takes the name from the Unicode path extra field
+    # (0x7075), and cuts that one at a NUL byte too.
+    extra, start = info.extra, 0
+    while start + 4 <= len(extra):
+        tag, size = struct.unpack_from("<HH", extra, start)
+        found = found or (tag == 0x7075 and b"\x00" in extra[start + 9 : start + 4 + size])
+        start += 4 + size
+    if found:
+        raise PathCageError(ErrorCode.NUL_BYTE, "archive member name contains a NUL byte", info.filename)
+
+
+def _register_zip_name(info: zipfile.ZipInfo, key: str, seen: Set[str], folders: Set[str], files: Set[str]) -> None:
+    """Register one ZIP entry; the same folder may be listed more than once."""
+    if _zip_is_dir(info):
+        if key in folders:
+            return
+        folders.add(key)
+    else:
+        files.add(key)
+    _register_name(key, seen, info.filename)
+
+
+def _check_zip_tree(folders: Set[str], files: Set[str]) -> None:
+    """Reject a file that another entry uses as a folder, before anything is written."""
+    # With "/" sorted first, the entries below a name come right after it.
+    ordered = sorted(folders | files, key=lambda name: name.replace("/", "\x00"))
+    for name, following in zip(ordered, ordered[1:]):
+        if name in files and following.startswith(name + "/"):
+            raise PathCageError(ErrorCode.INVALID_ARCHIVE, "archive member is both a file and a folder", name)
 
 
 def _zip_is_symlink(info: zipfile.ZipInfo) -> bool:
@@ -1223,9 +1278,21 @@ def _assert_realpath_contained(cage: PathCage, path: Path, member_name: str) -> 
     return resolved
 
 
+class _PathList(List[Path]):
+    """An ordered list of paths with a fast check for ones already present."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: Set[str] = set()
+
+
 def _track_path(paths: List[Path], path: Path) -> None:
     key = os.fspath(path)
-    if all(os.fspath(existing) != key for existing in paths):
+    if isinstance(paths, _PathList):
+        if key not in paths.keys:
+            paths.keys.add(key)
+            paths.append(path)
+    elif all(os.fspath(existing) != key for existing in paths):
         paths.append(path)
 
 
@@ -1249,9 +1316,9 @@ class _CreatedOutputs:
     """Filesystem objects and reversible writes from the current extraction pass."""
 
     def __init__(self, root: Path) -> None:
-        self.files: List[Path] = []
-        self.dirs: List[Path] = []
-        self.links: List[Path] = []
+        self.files: List[Path] = _PathList()
+        self.dirs: List[Path] = _PathList()
+        self.links: List[Path] = _PathList()
         self._root = Path(root)
         self._restores: List[Tuple[str, Path, object]] = []
         self._prepared_backups: List[Tuple[Path, Path]] = []
@@ -1777,7 +1844,7 @@ def _extract_zip_member(
     limits: ArchiveLimits,
 ) -> int:
     """Write one validated ZIP member, leaving nothing behind on failure."""
-    if info.is_dir():
+    if _zip_is_dir(info):
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -1833,10 +1900,7 @@ def inspect_zip(
     if isinstance(archive, zipfile.ZipFile):
         zf = archive
     else:
-        try:
-            zf = zipfile.ZipFile(archive, "r")
-        except zipfile.BadZipFile as exc:
-            raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read zip archive", str(exc)) from exc
+        zf = _open_zip(archive)
         owns = True
     try:
         # Without a root there is no destination, so nothing on disk is consulted.
@@ -1846,18 +1910,21 @@ def inspect_zip(
             raise PathCageError(ErrorCode.FILE_COUNT, "archive has too many members", len(infos))
 
         seen: Set[str] = set()
+        folders: Set[str] = set()
+        files: Set[str] = set()
         regular = dirs = links = 0
         total = 0
         names: List[str] = []
         for info in infos:
+            _check_zip_nul(info)
             parts = _check_name(info.filename, cage)
             _target_for(cage, parts)
             _check_zip_member(info)
-            if not parts and not info.is_dir():
+            if not parts and not _zip_is_dir(info):
                 raise PathCageError(ErrorCode.INVALID_ARCHIVE, "archive member has no usable path", info.filename)
             key = "/".join(parts)
             if key:
-                _register_name(key, seen, info.filename)
+                _register_zip_name(info, key, seen, folders, files)
             names.append(info.filename)
             if info.file_size > limits.max_file_bytes:
                 raise PathCageError(ErrorCode.FILE_TOO_LARGE, "member header exceeds the single-file limit", info.filename)
@@ -1865,10 +1932,11 @@ def inspect_zip(
             if total > limits.max_total_bytes:
                 raise PathCageError(ErrorCode.TOTAL_TOO_LARGE, "archive exceeds the total uncompressed limit", total)
             _check_zip_ratio(info, info.file_size, limits)
-            if info.is_dir():
+            if _zip_is_dir(info):
                 dirs += 1
             else:
                 regular += 1
+        _check_zip_tree(folders, files)
         return ArchiveReport("zip", len(infos), regular, dirs, links, total, names)
     finally:
         if owns:
@@ -1887,10 +1955,7 @@ def safe_extract_zip(
     if isinstance(archive, zipfile.ZipFile):
         zf = archive
     else:
-        try:
-            zf = zipfile.ZipFile(archive, "r")
-        except zipfile.BadZipFile as exc:
-            raise PathCageError(ErrorCode.INVALID_ARCHIVE, "cannot read zip archive", str(exc)) from exc
+        zf = _open_zip(archive)
         owns = True
     try:
         cage = PathCage(destination)
@@ -1899,19 +1964,22 @@ def safe_extract_zip(
             raise PathCageError(ErrorCode.FILE_COUNT, "archive has too many members", len(infos))
 
         seen: Set[str] = set()
+        folders: Set[str] = set()
+        files: Set[str] = set()
         regular = dirs = links = 0
         total = 0
         names: List[str] = []
         planned: List[Tuple[zipfile.ZipInfo, Path]] = []
         for info in infos:
+            _check_zip_nul(info)
             parts = _check_name(info.filename, cage)
             target = _target_for(cage, parts)
             _check_zip_member(info)
-            if not parts and not info.is_dir():
+            if not parts and not _zip_is_dir(info):
                 raise PathCageError(ErrorCode.INVALID_ARCHIVE, "archive member has no usable path", info.filename)
             key = "/".join(parts)
             if key:
-                _register_name(key, seen, info.filename)
+                _register_zip_name(info, key, seen, folders, files)
             names.append(info.filename)
             if info.file_size > limits.max_file_bytes:
                 raise PathCageError(ErrorCode.FILE_TOO_LARGE, "member header exceeds the single-file limit", info.filename)
@@ -1920,14 +1988,15 @@ def safe_extract_zip(
                 raise PathCageError(ErrorCode.TOTAL_TOO_LARGE, "archive exceeds the total uncompressed limit", total)
             _check_zip_ratio(info, info.file_size, limits)
             planned.append((info, target))
-            if info.is_dir():
+            if _zip_is_dir(info):
                 dirs += 1
             else:
                 regular += 1
 
+        _check_zip_tree(folders, files)
         for info, target in planned:
             written = _extract_zip_member(zf, info, target, limits)
-            if info.is_dir():
+            if _zip_is_dir(info):
                 continue
             total = total - info.file_size + written
             if total > limits.max_total_bytes:

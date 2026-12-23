@@ -31,6 +31,10 @@ def _as_text(path: PathLike) -> str:
     text = os.fspath(path)
     if isinstance(text, bytes):
         raise PathCageError(ErrorCode.EMPTY_PATH, "bytes paths are not supported")
+    try:
+        os.fsencode(text)
+    except UnicodeEncodeError:
+        raise PathCageError(ErrorCode.CONTROL_CHARACTER, "path contains a character that cannot be encoded") from None
     return text
 
 
@@ -236,7 +240,7 @@ def sanitize_filename(name: str, *, replacement: str = "_", max_length: int = 25
             out.append(replacement)
         elif ch == ":":
             out.append(replacement)
-        elif 0x80 <= ord(ch) <= 0x9F:
+        elif 0x80 <= ord(ch) <= 0x9F or 0xD800 <= ord(ch) <= 0xDFFF:
             out.append(replacement)
         elif folds_to_path_syntax(ch):
             out.append(replacement)
