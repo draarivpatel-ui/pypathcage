@@ -50,7 +50,7 @@ ___report?.pdf
 - The destination folder must already exist, and nobody else may change it while you extract.
 - Links and encrypted ZIP members are rejected by default. ZIP links and TAR hard links are always rejected.
 - Extracted files get normal permissions for new files. The archive's own permissions, owners and dates are not restored, so an executable loses its executable bit.
-- If a TAR fails halfway, everything it wrote is undone. A ZIP is checked completely before the first write, but if a member turns out to be damaged, the members before it stay. The damaged one is not written.
+- If a TAR fails halfway, everything it wrote is undone. A ZIP is checked completely before the first write, but if a member turns out to be damaged, or your disk cannot store its name, the members before it stay. The bad one is not written.
 - `inspect_zip` and `inspect_tar` read the sizes the archive claims. Extraction counts the real bytes.
 - Names that are only a problem on Windows, such as `a:b.txt` or `aux.c`, are rejected everywhere.
 - It does not decode percent-encoding such as `%2e%2e`. Decode the path before you check it.
@@ -64,6 +64,7 @@ ___report?.pdf
 - Windows drive letters, UNC paths, `\\?\` prefixes, alternate data streams and reserved device names such as `CON`, `COM1` and `LPT9`
 - Symlinks on the way, including below a folder that does not exist yet
 - Two members that would land on the same file on a filesystem that ignores case
+- In a ZIP, a name that is both a file and a folder
 - TAR devices and FIFOs
 - Archives with too many files, too many bytes or a compression ratio above the limit
 
