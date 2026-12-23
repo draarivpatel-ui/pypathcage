@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import List, Optional, Union
 
 from ._text import (
+    _BIDI_OVERRIDES,
+    _CONFUSABLES,
     check_lexical,
     check_windows_lexical,
     folds_to_path_syntax,
@@ -20,6 +22,31 @@ from .errors import ErrorCode, PathCageError
 PathLike = Union[str, "os.PathLike[str]"]
 
 _SEPARATOR_RE = re.compile(r"[\\/]+")
+
+# Common filesystems store at most this many bytes per file name.
+_MAX_NAME_BYTES = 255
+
+
+def _as_text(path: PathLike) -> str:
+    text = os.fspath(path)
+    if isinstance(text, bytes):
+        raise PathCageError(ErrorCode.EMPTY_PATH, "bytes paths are not supported")
+    return text
+
+
+def _tail_for_name_checks(candidate: str, relative: Optional[str], pathmod=os.path) -> str:
+    """Return the part of an absolute candidate that the name rules apply to.
+
+    That is the part below the root when it is known.  Otherwise it is the
+    whole path without its drive letter, because every absolute Windows path
+    has one.  UNC and device prefixes stay so they are still rejected.
+    """
+    if relative is not None:
+        return relative
+    drive, tail = pathmod.splitdrive(candidate)
+    if len(drive) == 2 and drive[1] == ":":
+        return tail.lstrip("\\/")
+    return candidate
 
 
 @dataclass
@@ -59,25 +86,13 @@ class PathCage:
         ``allow_absolute`` is set) required to be relative.  Every existing
         prefix is then checked for symlinks before containment is checked.
         """
-        candidate_str = os.fspath(candidate)
-        if isinstance(candidate_str, bytes):
-            raise PathCageError(ErrorCode.EMPTY_PATH, "bytes paths are not supported")
+        candidate_str = _as_text(candidate)
+        if self.allow_absolute and os.path.isabs(candidate_str):
+            return self._resolve_absolute(candidate_str)
         check_lexical(candidate_str)
         check_windows_lexical(candidate_str)
-
         if os.path.isabs(candidate_str):
-            if not self.allow_absolute:
-                raise PathCageError(ErrorCode.ABSOLUTE_PATH, "absolute paths are not allowed", candidate_str)
-            resolved_abs = os.path.realpath(candidate_str)
-            if not self.contains(resolved_abs):
-                raise PathCageError(ErrorCode.OUTSIDE_ROOT, "absolute path escapes the cage root", candidate_str)
-            if self.no_symlinks:
-                # realpath alone would silently follow a symlink that stays
-                # inside the root.  The no_symlinks contract covers absolute
-                # candidates too, so probe the chain when the candidate is
-                # expressed through the root path or its real path.
-                self._reject_symlink_chain(candidate_str, resolved_abs)
-            return Path(resolved_abs)
+            raise PathCageError(ErrorCode.ABSOLUTE_PATH, "absolute paths are not allowed", candidate_str)
 
         parts = list(split_components(candidate_str))
         stack: List[str] = []
@@ -104,6 +119,22 @@ class PathCage:
             raise PathCageError(ErrorCode.OUTSIDE_ROOT, "resolved path escapes the cage root", resolved)
         return Path(resolved)
 
+    def _resolve_absolute(self, candidate: str) -> Path:
+        tail = _tail_for_name_checks(candidate, self._relative_to_root(candidate))
+        if tail:
+            check_lexical(tail)
+            check_windows_lexical(tail)
+        resolved = os.path.realpath(candidate)
+        if not self.contains(resolved):
+            raise PathCageError(ErrorCode.OUTSIDE_ROOT, "absolute path escapes the cage root", candidate)
+        if self.no_symlinks:
+            # realpath alone would silently follow a symlink that stays
+            # inside the root.  The no_symlinks contract covers absolute
+            # candidates too, so probe the chain when the candidate is
+            # expressed through the root path or its real path.
+            self._reject_symlink_chain(candidate, resolved)
+        return Path(resolved)
+
     def _reject_symlink_chain(self, candidate: str, resolved: str) -> None:
         """Reject symlinks below the root for an absolute candidate path."""
         relative = self._relative_to_root(candidate)
@@ -116,6 +147,10 @@ class PathCage:
             probe = os.path.join(probe, part)
             if os.path.islink(probe):
                 raise PathCageError(ErrorCode.SYMLINK, "symlink components are not allowed", probe)
+        # "link/../x" loses the link when it is normalized, but the filesystem
+        # still follows it.  Then the two results differ.
+        if ".." in split_components(candidate) and os.path.normcase(probe) != os.path.normcase(resolved):
+            raise PathCageError(ErrorCode.SYMLINK, "symlink components are not allowed", candidate)
 
     def _relative_to_root(self, candidate: str) -> Optional[str]:
         """Return ``candidate`` relative to the root when it is spelled that way.
@@ -141,11 +176,13 @@ class PathCage:
         return resolved.startswith(prefix)
 
     def assert_contained(self, path: PathLike) -> Path:
-        """Like :meth:`resolve` but also usable on already absolute paths."""
-        resolved = Path(os.path.realpath(os.path.abspath(os.fspath(path))))
-        if not self.contains(resolved):
-            raise PathCageError(ErrorCode.OUTSIDE_ROOT, "path escapes the cage root", str(resolved))
-        return resolved
+        """Like :meth:`resolve` but also usable on already absolute paths.
+
+        Relative paths are taken from the cage root, and the same name and
+        symlink rules apply.
+        """
+        text = _as_text(path)
+        return self._resolve_absolute(text) if os.path.isabs(text) else self.resolve(text)
 
 
 def resolve_safe_path(
@@ -159,6 +196,19 @@ def resolve_safe_path(
     return PathCage(base, no_symlinks=no_symlinks, allow_absolute=allow_absolute).resolve(candidate)
 
 
+def _is_safe_replacement(replacement: object) -> bool:
+    if not isinstance(replacement, str) or ".." in replacement:
+        return False
+    if any(ch in "/\\:" for ch in replacement):
+        return False
+    try:
+        # Surrounded by letters so only the characters themselves are judged.
+        check_lexical("a" + replacement + "a")
+    except PathCageError:
+        return False
+    return True
+
+
 def sanitize_filename(name: str, *, replacement: str = "_", max_length: int = 255) -> str:
     """Return a conservative, single component safe filename.
 
@@ -167,15 +217,22 @@ def sanitize_filename(name: str, *, replacement: str = "_", max_length: int = 25
     entire input is unsafe, or truncation leaves a reserved or otherwise
     unsafe name, ``"unnamed"`` is the fallback; that fallback, like the
     ``max_length`` truncation, can collapse names that were already unusable.
+
+    ``max_length`` counts characters.  Up to 255 the result is also kept within
+    255 UTF-8 bytes, the usual filesystem limit.  An unsafe ``replacement``
+    raises :class:`ValueError`.
     """
     if not isinstance(name, str):
         raise PathCageError(ErrorCode.EMPTY_PATH, "filename must be a string", type(name).__name__)
+
+    if not _is_safe_replacement(replacement):
+        raise ValueError("replacement must be text that is safe inside a filename")
 
     out: List[str] = []
     for ch in name:
         if ch in ("/", "\\") or ord(ch) < 32 or ord(ch) == 127:
             out.append(replacement)
-        elif ch in ("／", "＼", "．", "：", "‮"):
+        elif ch in _CONFUSABLES or ch in _BIDI_OVERRIDES:
             out.append(replacement)
         elif ch == ":":
             out.append(replacement)
@@ -194,7 +251,11 @@ def sanitize_filename(name: str, *, replacement: str = "_", max_length: int = 25
 
     max_length = max(1, int(max_length))
     if len(cleaned) > max_length:
-        cleaned = cleaned[:max_length]
+        cleaned = cleaned[:max_length].rstrip(" .")
+    if max_length <= _MAX_NAME_BYTES:
+        encoded = cleaned.encode("utf-8", "surrogatepass")
+        if len(encoded) > _MAX_NAME_BYTES:
+            cleaned = encoded[:_MAX_NAME_BYTES].decode("utf-8", "ignore").rstrip(" .")
     if not cleaned or not is_safe_component(cleaned):
         cleaned = "unnamed"
     return cleaned
