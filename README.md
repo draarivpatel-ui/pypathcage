@@ -2,34 +2,70 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/draarivpatel-ui/pypathcage/badge)](https://scorecard.dev/viewer/?uri=github.com/draarivpatel-ui/pypathcage)
 
-Zero-dependency path traversal, Zip-Slip, Tar-Slip (CVE-2007-4559) and decompression-bomb protection for Python 3.9+.
-
-`pypathcage` gives you small, auditable primitives that reject hostile paths and hostile archive members before they touch your filesystem. It has no runtime dependencies at all: just the Python standard library.
+pypathcage checks file paths and ZIP or TAR archives that come from someone you do not trust, before they touch your disk. It keeps every path inside the folder you chose, and it uses only the Python standard library.
 
 ## Install
 
+It is not on PyPI yet, so install it from GitHub:
+
 ```sh
-pip install pypathcage
+pip install git+https://github.com/draarivpatel-ui/pypathcage
 ```
 
-## Why
+Python 3.9 or newer.
 
-Real attacks are not just `../`. They include:
+## Example
 
-- Mixed separators: `..\..\evil`
-- NUL bytes and control characters in names
-- Fullwidth Unicode look alikes such as `／`, `＼` and `．`
-- RTL overrides that hide the real extension
+```python
+import io
+import tempfile
+import zipfile
+
+from pypathcage import PathCageError, safe_extract_zip, sanitize_filename
+
+# An upload that tries to write outside the folder.
+upload = io.BytesIO()
+with zipfile.ZipFile(upload, "w") as zf:
+    zf.writestr("readme.txt", "hello")
+    zf.writestr("../../evil.sh", "rm -rf /")
+
+with tempfile.TemporaryDirectory() as destination:
+    try:
+        safe_extract_zip(upload, destination)
+    except PathCageError as exc:
+        print(exc.code.value, "-", exc)
+
+print(sanitize_filename("../../report?.pdf"))
+```
+
+Output:
+
+```text
+traversal - archive member escapes the root (detail: '../../evil.sh')
+___report?.pdf
+```
+
+## Limits
+
+- The destination folder must already exist, and nobody else may change it while you extract.
+- Links and encrypted ZIP members are rejected by default. ZIP links and TAR hard links are always rejected.
+- Extracted files get normal permissions for new files. The archive's own permissions, owners and dates are not restored, so an executable loses its executable bit.
+- If a TAR fails halfway, everything it wrote is undone. A ZIP is checked completely before the first write, but if a member turns out to be damaged, the members before it stay. The damaged one is not written.
+- `inspect_zip` and `inspect_tar` read the sizes the archive claims. Extraction counts the real bytes.
+- Names that are only a problem on Windows, such as `a:b.txt` or `aux.c`, are rejected everywhere.
+- It does not decode percent-encoding such as `%2e%2e`. Decode the path before you check it.
+- It is not a virus scanner.
+
+## What it rejects
+
+- `..` that climbs above the folder, absolute paths, and mixed separators such as `..\..\evil`
+- NUL bytes and control characters
+- Unicode look alikes such as `／`, `＼` and `．`, and characters that hide the real order of a name
 - Windows drive letters, UNC paths, `\\?\` prefixes, alternate data streams and reserved device names such as `CON`, `COM1` and `LPT9`
-- Prefix confusion (`/tmp/cage-evil` next to `/tmp/cage`)
-- Symlinks in an existing ancestor of a path that does not exist yet
-- Archive members that are symlinks or hardlinks pointing outside the destination
-- ZIP members marked as Unix symlinks, which a naive extractor turns into real links
-- Encrypted archive members that cannot be inspected or extracted
-- TAR device and FIFO entries
-- Compression bombs that lie about their uncompressed size
-
-`pypathcage` covers all of these, and it enforces byte limits on the bytes actually extracted rather than trusting headers.
+- Symlinks on the way, including below a folder that does not exist yet
+- Two members that would land on the same file on a filesystem that ignores case
+- TAR devices and FIFOs
+- Archives with too many files, too many bytes or a compression ratio above the limit
 
 ## Core API
 
@@ -43,13 +79,15 @@ root = Path("/srv/uploads")
 cage = PathCage(root)
 
 try:
-    safe = cage.resolve(user_supplied_path)
+    safe = cage.resolve("../secret.txt")
 except PathCageError as exc:
     if exc.code == ErrorCode.TRAVERSAL:
         print("rejected traversal attempt")
 ```
 
-`resolve_safe_path(root, candidate)` is a one-shot wrapper around `PathCage`.
+`resolve_safe_path(root, candidate)` is a one-shot wrapper around `PathCage`. The root must exist.
+
+`resolve` accepts relative paths only, unless you create the cage with `allow_absolute=True`. `assert_contained(path)` applies the same rules and also accepts absolute paths.
 
 The default `no_symlinks=True` rejects any symlink encountered on the resolved path, including a symlinked ancestor of a nonexistent tail. With `no_symlinks=False`, containment is still enforced using `os.path.realpath`, so a symlink that points outside the root is rejected with `OUTSIDE_ROOT`.
 
@@ -61,9 +99,9 @@ from pypathcage import sanitize_filename
 safe_name = sanitize_filename(user_filename)  # single safe path component
 ```
 
-Separators, control characters, NUL bytes, Unicode look alikes and Windows constructs are replaced. The result never contains `..`, a separator, or a reserved device name.
+Separators, control characters, NUL bytes, Unicode look alikes and colons are replaced with `_`. The result never contains `..`, a separator, or a reserved device name, and it fits in 255 bytes. If nothing safe is left, you get `unnamed`. Other characters that Windows does not allow in names, such as `?` and `*`, are kept.
 
-## Drop-in safe archive extraction
+## Safe archive extraction
 
 ### Replace tarfile.extractall()
 
@@ -89,9 +127,11 @@ from pypathcage import safe_extract_zip
 safe_extract_zip(upload, destination)
 ```
 
-Both extractors accept a path or a file object, and the ZIP extractor also accepts an already-open `ZipFile`. TAR extraction and inspection intentionally reject already-open `TarFile` objects because their first metadata block was parsed before `pypathcage` could enforce its byte, ratio and metadata budgets. They also accept an `ArchiveLimits` object:
+The destination folder must exist. Both extractors accept a path or a file object, and the ZIP extractor also accepts an already-open `ZipFile`. TAR extraction and inspection intentionally reject already-open `TarFile` objects because their first metadata block was parsed before `pypathcage` could enforce its byte, ratio and metadata budgets.
 
 ZIP symlink entries (Unix mode `0o120000` in the external attributes) and encrypted ZIP members are rejected instead of being silently turned into regular files, because the extractor never calls `ZipFile.extract`. TAR link members are rejected by default. Symlinks can be enabled explicitly with `ArchiveLimits(no_symlinks=False, allow_links=True)`, which still checks every target for containment; TAR hardlinks are always rejected because their archive-root-relative target semantics are not safe to treat as symlinks.
+
+Both take an `ArchiveLimits` object:
 
 ```python
 from pypathcage import ArchiveLimits, safe_extract_zip
@@ -125,22 +165,22 @@ python3 -m pypathcage inspect bundle.tar.gz --json
 python3 -m pypathcage inspect bundle.zip --max-files 100 --max-ratio 50
 ```
 
-Exit status is `0` for a safe archive, `1` for a rejection and `2` for a usage error.
+Exit status is `0` for an archive that passed, `1` for a rejection or an unreadable file and `2` for a usage error. The current folder has no effect on the result.
 
 ## Error codes
 
-Every failure raises `PathCageError`, a `ValueError` subclass with a typed `.code` from the `ErrorCode` enum. Codes cover traversal, absolute paths, NUL bytes, control characters, Unicode confusables, bidirectional overrides, Windows drive/UNC/ADS/reserved-name/trailing-character constructs, symlinks, out-of-root resolution, file count, per-file and total byte limits, compression ratio, duplicate names and unsupported members.
+Every rejection raises `PathCageError`, a `ValueError` subclass with a typed `.code` from the `ErrorCode` enum. Codes cover traversal, absolute paths, NUL bytes, control characters, Unicode look alikes, bidirectional overrides, Windows drive/UNC/ADS/reserved-name/trailing-character constructs, symlinks, out-of-root resolution, file count, per-file and total byte limits, compression ratio, duplicate names and unsupported members.
 
 ## Threat model
 
-`pypathcage` assumes the archive or path is fully attacker-controlled and that the destination directory is trusted. It guarantees:
+`pypathcage` assumes the archive or path is fully attacker-controlled and that the destination directory is trusted. It aims to guarantee:
 
 1. Every extracted member resolves inside the destination root, including through symlinked ancestors and link members.
 2. No archive member can create a device, FIFO or other special file.
 3. File count, per-file bytes, total uncompressed bytes and compression ratio are enforced on real extracted bytes, not just headers.
 4. Lexically hostile names are rejected consistently on every platform.
 
-It does not scan for malware, decrypt archives or provide an antivirus boundary. Links are rejected by default; callers who opt in must accept the documented containment checks. ZIP symlink and encrypted members are always rejected. `inspect_*` reports header-derived sizes, so use extraction when the limits must be enforced against the bytes actually written.
+Links are rejected by default. If you allow them, extraction checks where every link really ends and undoes everything if one leaves the folder. `inspect_tar` can only check the text of each link.
 
 ## Development
 
@@ -148,7 +188,7 @@ It does not scan for malware, decrypt archives or provide an antivirus boundary.
 PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-The suite contains 312 deterministic tests that build real hostile ZIP and TAR archives in temporary directories and clean them up automatically.
+The tests build hostile ZIP and TAR archives in temporary folders and remove them afterwards.
 
 ## License
 
