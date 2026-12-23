@@ -9,7 +9,13 @@ import tarfile
 import zipfile
 from typing import List, Optional
 
-from .archives import ArchiveLimits, inspect_tar, inspect_zip
+from .archives import (
+    ArchiveLimits,
+    _looks_like_plain_tar_header,
+    _tar_compression_type,
+    inspect_tar,
+    inspect_zip,
+)
 from .errors import PathCageError
 
 
@@ -37,6 +43,27 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_zip(path: str) -> bool:
+    """Decide the format the way an extractor would.
+
+    ``zipfile.is_zipfile`` looks for a ZIP trailer near the end of the file, so
+    it also accepts a TAR whose last member is a ZIP.  Leading TAR bytes win
+    unless the file is named ``.zip``.
+    """
+    if not zipfile.is_zipfile(path):
+        return False
+    if path.lower().endswith(".zip"):
+        return True
+    with open(path, "rb") as handle:
+        prefix = handle.read(tarfile.BLOCKSIZE)
+    return not _looks_like_plain_tar_header(prefix) and _tar_compression_type(prefix) is None
+
+
+def _printable(name: str) -> str:
+    """Escape bytes that were not valid text in the archive."""
+    return name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -51,12 +78,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_total_bytes=args.max_total_bytes,
             max_compression_ratio=args.max_ratio,
         )
-        if zipfile.is_zipfile(args.archive):
+        if _is_zip(args.archive):
             report = inspect_zip(args.archive, limits=limits)
         else:
             report = inspect_tar(args.archive, limits=limits)
     except PathCageError as exc:
-        print("error [{0}]: {1}".format(exc.code.value, exc), file=sys.stderr)
+        print("error [{0}]: {1}".format(exc.code.value, _printable(str(exc))), file=sys.stderr)
         return 1
     except ValueError as exc:
         # ArchiveLimits rejects negative and non-finite values; argparse has
@@ -77,7 +104,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("links: {0}".format(report.links))
         print("uncompressed bytes: {0}".format(report.total_uncompressed))
         for name in report.names:
-            print("  {0}".format(name))
+            print("  {0}".format(_printable(name)))
     return 0
 
 
