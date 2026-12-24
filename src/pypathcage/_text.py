@@ -207,37 +207,33 @@ def decode_percent_once(value: str) -> Tuple[str, bool]:
 def inspect_decoded_layer(decoded: str, original: str, depth: int) -> None:
     """Reject hostile content revealed by one percent decode layer.
 
-    Unlike the raw segment walk there is no legitimate reason to encode any
-    of these forms, so every one of them is rejected as encoded traversal.
+    The decoded text has to pass the same checks as a raw name. Nobody has a
+    reason to encode what those checks refuse, or a separator or a parent
+    component, so all of it is reported as encoded traversal.
     """
-    flat = decoded.replace("\\", "/")
-    parts = flat.split("/")
-    for part in parts:
-        if part.startswith(".."):
+    parts = split_components(decoded)
+    if ".." in parts:
+        reason = "traversal"
+    elif decoded.startswith(("/", "\\")):
+        reason = "absolute path"
+    elif "\\" in decoded:
+        reason = "backslash separator"
+    else:
+        try:
+            check_lexical(decoded)
+            check_windows_lexical(decoded)
+        except PathCageError as error:
             raise PathCageError(
                 ErrorCode.ENCODED_TRAVERSAL,
-                "encoded traversal detected at decode layer {0}".format(depth),
+                "{0} detected at decode layer {1}".format(ErrorCode(error.code).value, depth),
                 original,
-            )
-    if _DRIVE_RE.match(flat):
-        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded drive letter detected at decode layer {0}".format(depth), original)
-    if flat.startswith("//") or flat.startswith("/"):
-        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded absolute path detected at decode layer {0}".format(depth), original)
-    if "\x00" in flat:
-        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded null byte detected at decode layer {0}".format(depth), original)
-    if _CONTROL_RE.search(decoded):
-        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded control character detected at decode layer {0}".format(depth), original)
-    if "\\" in decoded:
-        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded backslash separator detected at decode layer {0}".format(depth), original)
-    for part in parts:
-        if part in ("", "."):
-            continue
-        if ":" in part:
-            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded alternate data stream detected at decode layer {0}".format(depth), original)
-        if is_windows_reserved(part):
-            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded reserved device name detected at decode layer {0}".format(depth), original)
-        if not part.startswith("..") and (part.endswith(".") or part.endswith(" ")):
-            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded trailing dot or space detected at decode layer {0}".format(depth), original)
+            ) from error
+        return
+    raise PathCageError(
+        ErrorCode.ENCODED_TRAVERSAL,
+        "encoded {0} detected at decode layer {1}".format(reason, depth),
+        original,
+    )
 
 
 def decode_percent_layers(value: str, original: str, inspect: bool = True) -> str:

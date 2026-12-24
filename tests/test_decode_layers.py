@@ -57,8 +57,31 @@ class ArchiveDecodeTest(unittest.TestCase):
         name = "%25" * 10 + "2e"
         self.check_rejected(name)
 
+    def test_encoded_look_alikes_rejected(self):
+        for text in (
+            "\uff0e\uff0e\uff0f",
+            "\uff0e\uff0e\uff3c",
+            "\u2215",
+            "\u2044",
+            "\u2024\u2024",
+            "\uff1a",
+            "\ufe68",
+            "\ufe55",
+            "\u202a",
+            "\u202e",
+            "\u2066",
+            "\uff23\uff2f\uff2e.txt",
+        ):
+            once = "".join("%{0:02x}".format(byte) for byte in text.encode("utf-8"))
+            for name in (once, "docs/" + once + "/escape.txt", once.replace("%", "%25")):
+                with self.subTest(name=name):
+                    self.check_rejected(name)
+
     def test_ordinary_percent_names_pass(self):
-        for name in ("100% legit.txt", "50%off.txt", "coupon%20code.txt", "plain.txt"):
+        for name in (
+            "100% legit.txt", "50%off.txt", "coupon%20code.txt", "plain.txt", "100%25.txt",
+            "%2e%2enotes.txt", "%E0%AA%97%E0%AB%81%E0%AA%9C.txt", "a%2Fb.txt",
+        ):
             data = zip_bytes([name])
             report = inspect_zip(io.BytesIO(data))
             self.assertIsNotNone(report, name)

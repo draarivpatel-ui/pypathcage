@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Archive member names are now validated through up to eight percent decode layers: encoded traversal, separators, absolute paths, drive letters, device names, alternate data streams, control characters and malformed UTF-8 escapes are rejected, matching the `pathcage` archive default.
+- Archive member names are now validated through up to eight percent decode layers: encoded traversal, separators, absolute paths, drive letters, device names, alternate data streams, control characters, Unicode look alikes of all of these and malformed UTF-8 escapes are rejected, matching the `pathcage` archive default. A name such as `time%3A12.txt`, which decodes to a colon, is refused as well.
 - `PathCage` and `resolve_safe_path` accept `decode_check=True` to apply the same inspection to path resolution.
 
 ## 1.1.1 - 2026-12-24
