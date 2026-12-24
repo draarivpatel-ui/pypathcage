@@ -6,13 +6,11 @@ pypathcage checks file paths and ZIP or TAR archives that come from someone you 
 
 ## Install
 
-It is not on PyPI yet, so install it from GitHub:
-
-```sh
-pip install git+https://github.com/draarivpatel-ui/pypathcage
+```bash
+python3 -m pip install pypathcage
 ```
 
-Python 3.9 or newer.
+For a source checkout, use `python3 -m pip install .`.
 
 ## Example
 
@@ -193,4 +191,4 @@ The tests build hostile ZIP and TAR archives in temporary folders and remove the
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/draarivpatel-ui/pypathcage/blob/main/LICENSE).
