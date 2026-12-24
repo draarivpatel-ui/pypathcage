@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Archive member names are now validated through up to eight percent decode layers: encoded traversal, separators, absolute paths, drive letters, device names, alternate data streams, control characters and malformed UTF-8 escapes are rejected, matching the `pathcage` archive default.
+- `PathCage` and `resolve_safe_path` accept `decode_check=True` to apply the same inspection to path resolution.
+
 ## 1.1.1 - 2026-12-24
 
 - Corrected the README installation instructions for the published package.

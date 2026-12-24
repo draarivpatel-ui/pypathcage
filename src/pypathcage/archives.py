@@ -27,7 +27,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import IO, Dict, List, Optional, Set, Tuple, Union
 
-from ._text import check_lexical, check_windows_lexical, split_components
+from ._text import check_lexical, check_windows_lexical, decode_percent_layers, split_components
 from .core import PathCage
 from .errors import ErrorCode, PathCageError
 
@@ -96,6 +96,7 @@ def _check_name(name: str, cage: PathCage) -> List[str]:
         raise PathCageError(ErrorCode.INVALID_ARCHIVE, "archive member has an empty name")
     check_lexical(name)
     check_windows_lexical(name)
+    decode_percent_layers(name, name, inspect=True)
     if os.path.isabs(name) or name.startswith("/") or name.startswith("\\"):
         raise PathCageError(ErrorCode.ABSOLUTE_PATH, "archive member has an absolute path", name)
     raw_parts = list(split_components(name))

@@ -176,3 +176,92 @@ def is_safe_component(component: str) -> bool:
     except PathCageError:
         return False
     return True
+
+
+_PERCENT_RUN_RE = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+MAX_DECODE_LAYERS = 8
+
+
+def decode_percent_once(value: str) -> Tuple[str, bool]:
+    """Decode every syntactically valid ``%HH`` run in one pass.
+
+    Invalid UTF-8 inside a run is reported instead of silently aborting the
+    whole layer, which would let ``%2e%2e%2f%ZZ`` hide a traversal behind a
+    malformed tail.
+    """
+    malformed = False
+
+    def replace(match) -> str:
+        nonlocal malformed
+        run = match.group(0)
+        raw = bytes(int(run[index + 1:index + 3], 16) for index in range(0, len(run), 3))
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            malformed = True
+            return run
+
+    return _PERCENT_RUN_RE.sub(replace, value), malformed
+
+
+def inspect_decoded_layer(decoded: str, original: str, depth: int) -> None:
+    """Reject hostile content revealed by one percent decode layer.
+
+    Unlike the raw segment walk there is no legitimate reason to encode any
+    of these forms, so every one of them is rejected as encoded traversal.
+    """
+    flat = decoded.replace("\\", "/")
+    parts = flat.split("/")
+    for part in parts:
+        if part.startswith(".."):
+            raise PathCageError(
+                ErrorCode.ENCODED_TRAVERSAL,
+                "encoded traversal detected at decode layer {0}".format(depth),
+                original,
+            )
+    if _DRIVE_RE.match(flat):
+        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded drive letter detected at decode layer {0}".format(depth), original)
+    if flat.startswith("//") or flat.startswith("/"):
+        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded absolute path detected at decode layer {0}".format(depth), original)
+    if "\x00" in flat:
+        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded null byte detected at decode layer {0}".format(depth), original)
+    if _CONTROL_RE.search(decoded):
+        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded control character detected at decode layer {0}".format(depth), original)
+    if "\\" in decoded:
+        raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded backslash separator detected at decode layer {0}".format(depth), original)
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if ":" in part:
+            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded alternate data stream detected at decode layer {0}".format(depth), original)
+        if is_windows_reserved(part):
+            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded reserved device name detected at decode layer {0}".format(depth), original)
+        if not part.startswith("..") and (part.endswith(".") or part.endswith(" ")):
+            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "encoded trailing dot or space detected at decode layer {0}".format(depth), original)
+
+
+def decode_percent_layers(value: str, original: str, inspect: bool = True) -> str:
+    """Decode up to eight percent-encoded layers, inspecting each one.
+
+    Stopping early must not count as a pass: whatever is still encoded at the
+    cap was never inspected, so it is rejected as well.
+    """
+    layer = value
+    seen = {layer}
+    for depth in range(1, MAX_DECODE_LAYERS + 1):
+        decoded, malformed = decode_percent_once(layer)
+        if malformed:
+            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "percent-encoded bytes are not valid UTF-8", original)
+        if decoded == layer or decoded in seen:
+            break
+        seen.add(decoded)
+        if inspect:
+            inspect_decoded_layer(decoded, original, depth)
+        layer = decoded
+    if inspect and decode_percent_once(layer)[0] != layer:
+        raise PathCageError(
+            ErrorCode.ENCODED_TRAVERSAL,
+            "input is still percent-encoded after {0} layers".format(MAX_DECODE_LAYERS),
+            original,
+        )
+    return layer

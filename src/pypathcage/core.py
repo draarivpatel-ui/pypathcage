@@ -13,6 +13,7 @@ from ._text import (
     _CONFUSABLES,
     check_lexical,
     check_windows_lexical,
+    decode_percent_layers,
     folds_to_path_syntax,
     is_safe_component,
     split_components,
@@ -66,6 +67,7 @@ class PathCage:
     root: Path
     no_symlinks: bool = True
     allow_absolute: bool = False
+    decode_check: bool = False
     _root_real: str = field(init=False, repr=False)
     _root_alias: str = field(init=False, repr=False)
 
@@ -95,6 +97,8 @@ class PathCage:
             return self._resolve_absolute(candidate_str)
         check_lexical(candidate_str)
         check_windows_lexical(candidate_str)
+        if self.decode_check:
+            decode_percent_layers(candidate_str, candidate_str, inspect=True)
         if os.path.isabs(candidate_str):
             raise PathCageError(ErrorCode.ABSOLUTE_PATH, "absolute paths are not allowed", candidate_str)
 
@@ -128,6 +132,8 @@ class PathCage:
         if tail:
             check_lexical(tail)
             check_windows_lexical(tail)
+            if self.decode_check:
+                decode_percent_layers(tail, candidate, inspect=True)
         resolved = os.path.realpath(candidate)
         if not self.contains(resolved):
             raise PathCageError(ErrorCode.OUTSIDE_ROOT, "absolute path escapes the cage root", candidate)
@@ -195,9 +201,10 @@ def resolve_safe_path(
     *,
     no_symlinks: bool = True,
     allow_absolute: bool = False,
+    decode_check: bool = False,
 ) -> Path:
     """Convenience wrapper for :class:`PathCage`."""
-    return PathCage(base, no_symlinks=no_symlinks, allow_absolute=allow_absolute).resolve(candidate)
+    return PathCage(base, no_symlinks=no_symlinks, allow_absolute=allow_absolute, decode_check=decode_check).resolve(candidate)
 
 
 def _is_safe_replacement(replacement: object) -> bool:

@@ -51,7 +51,7 @@ ___report?.pdf
 - If a TAR fails halfway, everything it wrote is undone. A ZIP is checked completely before the first write, but if a member turns out to be damaged, or your disk cannot store its name, the members before it stay. The bad one is not written.
 - `inspect_zip` and `inspect_tar` read the sizes the archive claims. Extraction counts the real bytes.
 - Names that are only a problem on Windows, such as `a:b.txt` or `aux.c`, are rejected everywhere.
-- It does not decode percent-encoding such as `%2e%2e`. Decode the path before you check it.
+- Archive member names are checked through up to eight percent-encoded layers, so encoded traversal, separators, device names and malformed UTF-8 escapes are rejected. For path resolution the same check is opt-in with `decode_check=True`; without it a percent form such as `%2e%2e` is an ordinary literal name on disk.
 - It is not a virus scanner.
 
 ## What it rejects

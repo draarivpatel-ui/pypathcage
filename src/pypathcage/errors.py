@@ -33,6 +33,7 @@ class ErrorCode(str, Enum):
     UNSUPPORTED_MEMBER = "unsupported_member"
     INVALID_ARCHIVE = "invalid_archive"
     PERMISSION_DENIED = "permission_denied"
+    ENCODED_TRAVERSAL = "encoded_traversal"
 
 
 class PathCageError(ValueError):
