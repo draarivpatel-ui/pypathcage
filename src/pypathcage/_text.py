@@ -176,3 +176,88 @@ def is_safe_component(component: str) -> bool:
     except PathCageError:
         return False
     return True
+
+
+_PERCENT_RUN_RE = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+MAX_DECODE_LAYERS = 8
+
+
+def decode_percent_once(value: str) -> Tuple[str, bool]:
+    """Decode every syntactically valid ``%HH`` run in one pass.
+
+    Invalid UTF-8 inside a run is reported instead of silently aborting the
+    whole layer, which would let ``%2e%2e%2f%ZZ`` hide a traversal behind a
+    malformed tail.
+    """
+    malformed = False
+
+    def replace(match) -> str:
+        nonlocal malformed
+        run = match.group(0)
+        raw = bytes(int(run[index + 1:index + 3], 16) for index in range(0, len(run), 3))
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            malformed = True
+            return run
+
+    return _PERCENT_RUN_RE.sub(replace, value), malformed
+
+
+def inspect_decoded_layer(decoded: str, original: str, depth: int) -> None:
+    """Reject hostile content revealed by one percent decode layer.
+
+    The decoded text has to pass the same checks as a raw name. Nobody has a
+    reason to encode what those checks refuse, or a separator or a parent
+    component, so all of it is reported as encoded traversal.
+    """
+    parts = split_components(decoded)
+    if ".." in parts:
+        reason = "traversal"
+    elif decoded.startswith(("/", "\\")):
+        reason = "absolute path"
+    elif "\\" in decoded:
+        reason = "backslash separator"
+    else:
+        try:
+            check_lexical(decoded)
+            check_windows_lexical(decoded)
+        except PathCageError as error:
+            raise PathCageError(
+                ErrorCode.ENCODED_TRAVERSAL,
+                "{0} detected at decode layer {1}".format(ErrorCode(error.code).value, depth),
+                original,
+            ) from error
+        return
+    raise PathCageError(
+        ErrorCode.ENCODED_TRAVERSAL,
+        "encoded {0} detected at decode layer {1}".format(reason, depth),
+        original,
+    )
+
+
+def decode_percent_layers(value: str, original: str, inspect: bool = True) -> str:
+    """Decode up to eight percent-encoded layers, inspecting each one.
+
+    Stopping early must not count as a pass: whatever is still encoded at the
+    cap was never inspected, so it is rejected as well.
+    """
+    layer = value
+    seen = {layer}
+    for depth in range(1, MAX_DECODE_LAYERS + 1):
+        decoded, malformed = decode_percent_once(layer)
+        if malformed:
+            raise PathCageError(ErrorCode.ENCODED_TRAVERSAL, "percent-encoded bytes are not valid UTF-8", original)
+        if decoded == layer or decoded in seen:
+            break
+        seen.add(decoded)
+        if inspect:
+            inspect_decoded_layer(decoded, original, depth)
+        layer = decoded
+    if inspect and decode_percent_once(layer)[0] != layer:
+        raise PathCageError(
+            ErrorCode.ENCODED_TRAVERSAL,
+            "input is still percent-encoded after {0} layers".format(MAX_DECODE_LAYERS),
+            original,
+        )
+    return layer
