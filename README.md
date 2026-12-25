@@ -189,7 +189,13 @@ Use a new, empty folder for each upload. A file that is already in the destinati
 python3 -m pypathcage inspect bundle.zip
 python3 -m pypathcage inspect bundle.tar.gz --json
 python3 -m pypathcage inspect bundle.zip --max-files 100 --max-ratio 50
+python3 -m pypathcage inspect downloads/
+python3 -m pypathcage inspect 'downloads/*.zip' --max-files 100
 ```
+
+A directory selects the regular files directly inside it. Quote a glob so the CLI receives the pattern. Both forms skip symlink entries and print one JSON object per file in sorted path order, even without `--json`. An existing file name such as `bundle[1].zip` takes precedence over glob expansion.
+
+Each line contains `path` and either the usual JSON `report` or an `error` code and `message`. Limits apply to each file separately. The command continues after a rejection and exits with status `1` if any file failed or no files matched.
 
 Exit status is `0` for an archive that passed, `1` for a rejection or an unreadable file and `2` for a usage error. The current folder has no effect on the result.
 

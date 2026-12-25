@@ -123,6 +123,69 @@ class CliTests(unittest.TestCase):
         code, _, err = self._run("inspect", str(self.root / "missing.zip"))
         self.assertEqual(code, 1)
 
+    def test_directory_reports_each_file_in_order_and_continues(self):
+        (self.root / "d.zip").write_bytes(make_zip([("ok.txt", b"x")]))
+        (self.root / "c.bin").write_bytes(b"not an archive")
+        (self.root / "b.tar").write_bytes(make_tar([("/absolute.txt", b"x")]))
+        (self.root / "a.zip").write_bytes(make_zip([("../outside.txt", b"x")]))
+        (self.root / "nested").mkdir()
+        (self.root / "nested" / "ignored.zip").write_bytes(b"ignored")
+
+        code, out, err = self._run("inspect", str(self.root))
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "")
+        rows = [json.loads(line) for line in out.splitlines()]
+        self.assertEqual(
+            [Path(row["path"]).name for row in rows],
+            ["a.zip", "b.tar", "c.bin", "d.zip"],
+        )
+        self.assertEqual(
+            [row["error"] for row in rows[:3]],
+            ["traversal", "absolute_path", "invalid_archive"],
+        )
+        self.assertEqual(rows[3]["report"]["names"], ["ok.txt"])
+
+    def test_glob_filters_files_and_applies_limits_per_archive(self):
+        (self.root / "other.txt").write_bytes(b"ignored")
+        (self.root / "b.zip").write_bytes(make_zip([("ok", b"x")]))
+        (self.root / "a.zip").write_bytes(make_zip([("a", b"x"), ("b", b"y")]))
+        pattern = str(self.root / "*.zip")
+        code, out, _ = self._run("inspect", pattern, "--json")
+        self.assertEqual(code, 0)
+        counts = [json.loads(line)["report"]["member_count"] for line in out.splitlines()]
+        self.assertEqual(counts, [2, 1])
+
+        code, out, _ = self._run("inspect", pattern, "--max-files", "1")
+        self.assertEqual(code, 1)
+        first, second = map(json.loads, out.splitlines())
+        self.assertEqual(first["error"], "file_count")
+        self.assertEqual(second["report"]["kind"], "zip")
+
+    def test_glob_matching_one_file_still_returns_a_bulk_result(self):
+        path = self.root / "single.tar"
+        path.write_bytes(make_tar([("ok", b"x")]))
+        code, out, _ = self._run("inspect", str(self.root / "*.tar"))
+        self.assertEqual(code, 0)
+        row = json.loads(out)
+        self.assertEqual(row["path"], str(path))
+        self.assertEqual(row["report"]["kind"], "tar")
+
+    def test_empty_bulk_selection_is_not_a_success(self):
+        for selection in (self.root, self.root / "*.zip"):
+            with self.subTest(selection=selection):
+                code, out, err = self._run("inspect", str(selection))
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("no files", err)
+
+    def test_literal_file_with_brackets_keeps_single_report(self):
+        path = self.root / "bundle[1].zip"
+        path.write_bytes(make_zip([("ok", b"x")]))
+        (self.root / "bundle1.zip").write_bytes(b"not an archive")
+        code, out, _ = self._run("inspect", str(path), "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["names"], ["ok"])
+
     def test_module_entry_point(self):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
