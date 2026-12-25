@@ -57,6 +57,18 @@ class CliTests(unittest.TestCase):
             stdout.flush()
             self.assertIn(br"\u6771\u4eac.txt", buffer.getvalue())
 
+    def test_text_report_survives_an_unusable_stdout_encoding(self):
+        path = self.root / "a.zip"
+        path.write_bytes(make_zip([("東京.txt", b"hello")]))
+        for encoding in ("no-such-codec", "base64", "idna"):
+            class Stream(io.StringIO):
+                pass
+
+            Stream.encoding = encoding
+            with self.subTest(encoding=encoding), redirect_stdout(Stream()) as stdout:
+                self.assertEqual(main(["inspect", str(path)]), 0)
+                self.assertIn("東京.txt", stdout.getvalue())
+
     def test_inspect_valid_tar(self):
         path = self.root / "a.tar"
         path.write_bytes(make_tar([("a.txt", b"hello")]))

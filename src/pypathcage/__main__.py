@@ -66,8 +66,11 @@ def _is_zip(path: str) -> bool:
 
 def _printable(name: str, encoding: Optional[str] = None) -> str:
     """Escape invalid archive text and characters the output cannot display."""
-    encoding = encoding or "utf-8"
-    return name.encode(encoding, "backslashreplace").decode(encoding)
+    try:
+        return name.encode(encoding or "utf-8", "backslashreplace").decode(encoding or "utf-8")
+    except (LookupError, UnicodeError):
+        # The stream names a codec that Python does not have or that is not for text.
+        return name.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _bulk_paths(path: str) -> Optional[List[str]]:
