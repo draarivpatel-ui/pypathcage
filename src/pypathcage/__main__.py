@@ -64,9 +64,13 @@ def _is_zip(path: str) -> bool:
     return not _looks_like_plain_tar_header(prefix) and _tar_compression_type(prefix) is None
 
 
-def _printable(name: str) -> str:
-    """Escape bytes that were not valid text in the archive."""
-    return name.encode("utf-8", "backslashreplace").decode("utf-8")
+def _printable(name: str, encoding: Optional[str] = None) -> str:
+    """Escape invalid archive text and characters the output cannot display."""
+    try:
+        return name.encode(encoding or "utf-8", "backslashreplace").decode(encoding or "utf-8")
+    except (LookupError, ValueError):
+        # The stream names a codec that Python does not have or that is not for text.
+        return name.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _bulk_paths(path: str) -> Optional[List[str]]:
@@ -148,7 +152,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("links: {0}".format(report.links))
         print("uncompressed bytes: {0}".format(report.total_uncompressed))
         for name in report.names:
-            print("  {0}".format(_printable(name)))
+            print("  {0}".format(_printable(name, getattr(sys.stdout, "encoding", None))))
     return 0
 
 
