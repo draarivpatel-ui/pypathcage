@@ -161,6 +161,8 @@ print(report.member_count, report.names)
 `extract_request_archive` extracts an archive from `request.files`:
 
 ```python
+import tempfile
+
 from flask import Flask
 from pypathcage import ArchiveLimits, PathCageError
 from pypathcage.contrib.flask import extract_request_archive
@@ -172,8 +174,9 @@ app.config["PYPATHCAGE_ARCHIVE_LIMITS"] = ArchiveLimits(max_files=1000)
 
 @app.post("/upload")
 def upload():
+    destination = tempfile.mkdtemp(dir="/srv/uploads")
     try:
-        report = extract_request_archive("bundle", "/srv/uploads/new")
+        report = extract_request_archive("bundle", destination)
     except PathCageError as exc:
         return {"code": exc.code.value}, 400
     return {"files": report.regular_files}
@@ -181,7 +184,7 @@ def upload():
 
 The content decides between ZIP and TAR. The filename from the client is never used as a path, and an upload whose name promises the other kind is rejected. Without `PYPATHCAGE_ARCHIVE_LIMITS` the default limits apply. They limit what is extracted, so set `MAX_CONTENT_LENGTH` to limit the upload itself. Flask is not a dependency of this package.
 
-Use a new, empty folder for each upload. A file that is already in the destination is replaced by a member with the same name.
+`/srv/uploads` must exist. Use a new, empty folder for each upload, as `mkdtemp` makes here. A file that is already in the destination is replaced by a member with the same name.
 
 ## CLI
 
