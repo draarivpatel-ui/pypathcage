@@ -161,6 +161,7 @@ print(report.member_count, report.names)
 `extract_request_archive` extracts an archive from `request.files`:
 
 ```python
+import shutil
 import tempfile
 
 from flask import Flask
@@ -178,6 +179,7 @@ def upload():
     try:
         report = extract_request_archive("bundle", destination)
     except PathCageError as exc:
+        shutil.rmtree(destination)
         return {"code": exc.code.value}, 400
     return {"files": report.regular_files}
 ```
