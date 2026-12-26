@@ -20,7 +20,7 @@ from .archives import (
 from .core import PathCage, resolve_safe_path, sanitize_filename
 from .errors import ErrorCode, PathCageError
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = [
     "PathCage",
