@@ -319,22 +319,6 @@ def _stream_is_seekable(stream: IO[bytes]) -> bool:
         ) from exc
 
 
-def _open_tar(
-    archive: Union[PathLike, IO[bytes]],
-    mode: Optional[str] = None,
-    tarinfo: Optional[type] = None,
-) -> tarfile.TarFile:
-    """Open a TAR from either a path or a binary file-like object."""
-    kwargs = {}
-    if tarinfo is not None:
-        kwargs["tarinfo"] = tarinfo
-    if isinstance(archive, (str, bytes, os.PathLike)):
-        return tarfile.open(archive, mode or "r:*", **kwargs)
-    if mode is None:
-        mode = "r:*" if _stream_is_seekable(archive) else "r|*"
-    return tarfile.open(fileobj=archive, mode=mode, **kwargs)
-
-
 def _stream_positions(stream: IO[bytes]) -> Optional[Tuple[int, int]]:
     """Return a seekable stream's current and end positions without moving it."""
     try:
@@ -864,7 +848,6 @@ def _valid_lzma_alone_header(prefix: bytes) -> bool:
     props = prefix[0]
     if props >= 225:
         return False
-    pb = props // 45
     remainder = props % 45
     lp = remainder // 9
     lc = remainder % 9
