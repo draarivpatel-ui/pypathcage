@@ -60,7 +60,7 @@ class CliTests(unittest.TestCase):
     def test_text_report_survives_an_unusable_stdout_encoding(self):
         path = self.root / "a.zip"
         path.write_bytes(make_zip([("東京.txt", b"hello")]))
-        for encoding in ("no-such-codec", "base64", "idna"):
+        for encoding in ("no-such-codec", "base64", "idna", "unknown\0x"):
             class Stream(io.StringIO):
                 pass
 
