@@ -175,7 +175,8 @@ def _open_zip(archive: Union[PathLike, IO[bytes]]) -> zipfile.ZipFile:
 
 def _zip_is_dir(info: zipfile.ZipInfo) -> bool:
     """True for a folder entry, also when a Windows tool ended it with a backslash."""
-    return info.is_dir() or (info.filename.endswith("\\") and info.file_size == 0)
+    name = info.orig_filename
+    return name.endswith("/") or (name.endswith("\\") and info.file_size == 0)
 
 
 def _check_zip_nul(info: zipfile.ZipInfo) -> None:
@@ -1421,7 +1422,7 @@ class _CreatedOutputs:
             target = os.fspath(path)
             try:
                 if kind == "backup":
-                    os.replace(os.fspath(payload), target)
+                    _replace_backup_over_windows_directory_link(payload, target)
                 else:
                     try:
                         target_state = _lstat_or_absent(path)
@@ -1681,7 +1682,8 @@ def _stage_symlink(parent: Path, target: str) -> Path:
     for _ in range(100):
         staged = parent / ".pypathcage-stage-{0}".format(uuid.uuid4().hex)
         try:
-            os.symlink(target, os.fspath(staged))
+            target_is_directory = os.path.isdir(os.path.join(os.fspath(parent), target))
+            os.symlink(target, os.fspath(staged), target_is_directory=target_is_directory)
             return staged
         except FileExistsError:
             continue
@@ -1798,9 +1800,66 @@ def _extract_tar_member(
     return written
 
 
+def _replace_backup_over_windows_directory_link(backup: object, target: str) -> None:
+    """Restore a backup, crossing Windows' file-to-directory-link rename boundary."""
+    try:
+        os.replace(os.fspath(backup), target)
+    except PermissionError as first_error:
+        if os.name != "nt":
+            raise
+        try:
+            target_state = os.lstat(target)
+        except OSError:
+            raise first_error
+        if not stat.S_ISLNK(target_state.st_mode):
+            raise first_error
+        try:
+            os.rmdir(target)
+        except OSError:
+            raise first_error
+        os.replace(os.fspath(backup), target)
+
+
 def _rollback_created_outputs(created: _CreatedOutputs) -> None:
     """Best-effort restoration of every filesystem write made in this pass."""
     created.rollback()
+
+
+def _portable_link_path_contained(cage: PathCage, link_path: Path) -> bool:
+    """Resolve a symlink chain with portable symlink-before-dotdot semantics."""
+    root = Path(cage.root_real)
+    relative = os.path.relpath(os.fspath(link_path), os.fspath(root))
+    relative_parts = list(split_components(relative))
+    if not relative_parts or relative_parts[0] == "..":
+        return False
+    queue = relative_parts
+    current: List[str] = []
+    expansions = 0
+    while queue:
+        part = queue.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not current:
+                return False
+            current.pop()
+            continue
+        current.append(part)
+        candidate = root.joinpath(*current)
+        try:
+            if not os.path.islink(os.fspath(candidate)):
+                continue
+            target = os.readlink(os.fspath(candidate))
+        except OSError:
+            return False
+        if os.path.isabs(target) or target.startswith(("/", "\\")):
+            return False
+        expansions += 1
+        if expansions > 100:
+            return False
+        current.pop()
+        queue = list(split_components(target)) + queue
+    return True
 
 
 def _validate_created_links(cage: PathCage, created_links: List[Path]) -> None:
@@ -1814,7 +1873,9 @@ def _validate_created_links(cage: PathCage, created_links: List[Path]) -> None:
         if link_state is None or not stat.S_ISLNK(link_state.st_mode):
             continue
         resolved = Path(os.path.realpath(os.fspath(link_path)))
-        if not cage.contains(resolved):
+        # POSIX realpath already follows a link before applying "..".  Windows
+        # normalizes ".." first, so only Windows needs the portable graph walk.
+        if not cage.contains(resolved) or (os.name == "nt" and not _portable_link_path_contained(cage, link_path)):
             escaped = True
             break
     if escaped:
