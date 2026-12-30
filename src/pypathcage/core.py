@@ -24,6 +24,21 @@ PathLike = Union[str, "os.PathLike[str]"]
 
 _SEPARATOR_RE = re.compile(r"[\\/]+")
 
+
+def _is_absolute_path(value: str) -> bool:
+    """True for host absolute paths and rooted paths in either separator spelling."""
+    return os.path.isabs(value) or (os.name == "nt" and value.startswith(("/", "\\")))
+
+
+def _comparable_real_path(value: str) -> str:
+    """Fold drive-letter extended-length Windows results for comparison."""
+    if os.name == "nt":
+        if value.startswith("\\\\?\\UNC\\"):
+            value = "\\\\" + value[8:]
+        elif value.startswith("\\\\?\\") and len(value) > 6 and value[4].isalpha() and value[5] == ":":
+            value = value[4:]
+    return os.path.normcase(value)
+
 # Common filesystems store at most this many bytes per file name.
 _MAX_NAME_BYTES = 255
 
@@ -32,6 +47,8 @@ def _as_text(path: PathLike) -> str:
     text = os.fspath(path)
     if isinstance(text, bytes):
         raise PathCageError(ErrorCode.EMPTY_PATH, "bytes paths are not supported")
+    if any(0xD800 <= ord(ch) <= 0xDFFF and not 0xDC80 <= ord(ch) <= 0xDCFF for ch in text):
+        raise PathCageError(ErrorCode.CONTROL_CHARACTER, "path contains a character that cannot be encoded")
     try:
         os.fsencode(text)
     except UnicodeEncodeError:
@@ -93,13 +110,13 @@ class PathCage:
         prefix is then checked for symlinks before containment is checked.
         """
         candidate_str = _as_text(candidate)
-        if self.allow_absolute and os.path.isabs(candidate_str):
+        if self.allow_absolute and _is_absolute_path(candidate_str):
             return self._resolve_absolute(candidate_str)
         check_lexical(candidate_str)
         check_windows_lexical(candidate_str)
         if self.decode_check:
             decode_percent_layers(candidate_str, candidate_str, inspect=True)
-        if os.path.isabs(candidate_str):
+        if _is_absolute_path(candidate_str):
             raise PathCageError(ErrorCode.ABSOLUTE_PATH, "absolute paths are not allowed", candidate_str)
 
         parts = list(split_components(candidate_str))
@@ -147,6 +164,28 @@ class PathCage:
 
     def _reject_symlink_chain(self, candidate: str, resolved: str) -> None:
         """Reject symlinks below the root for an absolute candidate path."""
+        if os.name == "nt":
+            candidate_parts = list(split_components(candidate))
+            for alias in (self._root_alias, self._root_real):
+                alias_parts = list(split_components(os.path.normpath(alias)))
+                if len(candidate_parts) < len(alias_parts) or not all(
+                    os.path.normcase(candidate_parts[index]) == os.path.normcase(alias_part)
+                    for index, alias_part in enumerate(alias_parts)
+                ):
+                    continue
+                stack: List[str] = []
+                for part in candidate_parts[len(alias_parts) :]:
+                    if part in ("", "."):
+                        continue
+                    if part == "..":
+                        if stack:
+                            stack.pop()
+                        continue
+                    stack.append(part)
+                    probe = os.path.join(self._root_real, *stack)
+                    if os.path.islink(probe):
+                        raise PathCageError(ErrorCode.SYMLINK, "symlink components are not allowed", probe)
+                break
         relative = self._relative_to_root(candidate)
         if relative is None:
             relative = os.path.relpath(resolved, self._root_real)
@@ -157,8 +196,10 @@ class PathCage:
             probe = os.path.join(probe, part)
             if os.path.islink(probe):
                 raise PathCageError(ErrorCode.SYMLINK, "symlink components are not allowed", probe)
-        # "link/../x" loses the link when it is normalized, but the filesystem
-        # still follows it.  Then the two results differ.
+        # Windows normalizes "link/../x" before following the link, so the
+        # spelling can hide a symlink there.  POSIX realpath already shows
+        # the different result.  Every normalized part was probed above, so
+        # probe needs no second realpath here.
         if ".." in split_components(candidate) and os.path.normcase(probe) != os.path.normcase(resolved):
             raise PathCageError(ErrorCode.SYMLINK, "symlink components are not allowed", candidate)
 
@@ -169,17 +210,20 @@ class PathCage:
         root reached through ``/tmp`` style aliases still gets probed.
         """
         normalized = os.path.normpath(candidate)
+        folded_normalized = os.path.normcase(normalized)
         for alias in (self._root_alias, self._root_real):
-            if normalized == alias:
+            alias = os.path.normpath(alias)
+            folded_alias = os.path.normcase(alias)
+            if folded_normalized == folded_alias:
                 return ""
-            if normalized.startswith(alias + os.sep):
-                return os.path.relpath(normalized, alias)
+            if folded_normalized.startswith(folded_alias + os.sep):
+                return normalized[len(alias) + 1 :]
         return None
 
     def contains(self, path: PathLike) -> bool:
         """True when ``path`` (realpath-ed) is the root or lies below it."""
-        resolved = os.path.realpath(os.path.abspath(os.fspath(path)))
-        root = self._root_real
+        resolved = _comparable_real_path(os.path.realpath(os.path.abspath(os.fspath(path))))
+        root = _comparable_real_path(self._root_real)
         if resolved == root:
             return True
         prefix = root if root.endswith(os.sep) else root + os.sep

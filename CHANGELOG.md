@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 - 2026-12-30
+
+- Corrected Windows path resolution and archive extraction edge cases involving rooted paths, symlink spellings, backslash ZIP entries, rollback of replaced files, and symlinks from TAR archives that could not be opened.
+
 ## 1.3.0 - 2026-12-26
 
 - Added `extract_request_archive` in `pypathcage.contrib.flask` for ZIP and TAR uploads from Flask `request.files`, with configurable archive limits.

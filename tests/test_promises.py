@@ -189,7 +189,7 @@ class CageTests(TempCase):
     @unittest.skipUnless(SYMLINKS, "symlinks unsupported")
     def test_no_symlinks_covers_every_way_to_spell_a_path(self):
         (self.root / "a" / "b").mkdir(parents=True)
-        (self.root / "link").symlink_to(self.root / "a" / "b")
+        (self.root / "link").symlink_to(self.root / "a" / "b", target_is_directory=True)
         cage = PathCage(self.root, allow_absolute=True)
         self.assertCode(ErrorCode.SYMLINK, cage.assert_contained, self.root / "link")
         self.assertCode(ErrorCode.SYMLINK, cage.assert_contained, "link")

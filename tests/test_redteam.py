@@ -312,8 +312,8 @@ class TarLinkResolutionTests(unittest.TestCase):
         safe_extract_tar(io.BytesIO(data), self.root, limits=limits)
         link_path = self.root / "sub" / "link"
         self.assertTrue(link_path.is_symlink())
-        self.assertEqual(os.readlink(str(link_path)), "../target.txt")
-        self.assertEqual(os.path.realpath(str(link_path)), str((self.root / "target.txt").resolve()))
+        self.assertEqual(os.readlink(str(link_path)), os.path.join("..", "target.txt"))
+        self.assertEqual(link_path.read_bytes(), b"T")
 
     def test_relative_link_target_escape_still_blocked(self):
         link = tarfile.TarInfo("link")
