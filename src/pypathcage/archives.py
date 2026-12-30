@@ -175,8 +175,10 @@ def _open_zip(archive: Union[PathLike, IO[bytes]]) -> zipfile.ZipFile:
 
 def _zip_is_dir(info: zipfile.ZipInfo) -> bool:
     """True for a folder entry, also when a Windows tool ended it with a backslash."""
-    name = info.orig_filename
-    return name.endswith("/") or (name.endswith("\\") and info.file_size == 0)
+    if os.name == "nt" and info.orig_filename.endswith("\\"):
+        # zipfile turned the backslash into a slash, so is_dir() cannot tell.
+        return info.file_size == 0
+    return info.is_dir() or (info.filename.endswith("\\") and info.file_size == 0)
 
 
 def _check_zip_nul(info: zipfile.ZipInfo) -> None:

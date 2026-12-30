@@ -1,6 +1,7 @@
 """Damaged ZIP directories, folder entries and names that cannot be written."""
 
 import io
+import os
 import struct
 import tempfile
 import time
@@ -10,6 +11,7 @@ import zlib
 from pathlib import Path
 
 from pypathcage import ErrorCode, PathCage, PathCageError, inspect_zip, safe_extract_zip, sanitize_filename
+from pypathcage.archives import _zip_is_dir
 
 
 def make_zip(entries):
@@ -96,6 +98,12 @@ class ZipTests(unittest.TestCase):
         report = safe_extract_zip(io.BytesIO(make_zip([("b\\", b"data")])), self.root)
         self.assertEqual((report.regular_files, report.directories), (1, 0))
         self.assertEqual((self.root / "b").read_bytes(), b"data")
+
+    @unittest.skipIf(os.name == "nt", "Windows decides by the original spelling")
+    def test_a_unicode_name_decides_when_the_original_name_ends_in_a_slash(self):
+        info = zipfile.ZipInfo("b.txt")
+        info.orig_filename = "b/"
+        self.assertFalse(_zip_is_dir(info))
 
     def refuse_in_new_root(self, data):
         with self.assertRaises(PathCageError) as caught:
