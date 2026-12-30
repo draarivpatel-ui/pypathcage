@@ -1727,6 +1727,9 @@ def _extract_tar_member(
                 stat.S_ISLNK(link_state.st_mode) or stat.S_ISREG(link_state.st_mode)
             ):
                 raise PathCageError(ErrorCode.INVALID_ARCHIVE, "link destination is not replaceable", member.name)
+            if os.name == "nt":
+                # Windows cannot follow a link whose target is written with "/".
+                link_target = link_target.replace("/", "\\")
             staged_link = _stage_symlink(parent_real, link_target)
             prepared_backup = created.prepare_path_replacement(link_path)
             try:
